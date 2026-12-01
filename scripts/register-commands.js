@@ -1,0 +1,16 @@
+import 'dotenv/config';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { REST, Routes } from 'discord.js';
+import { loadConfig } from '../src/config/index.js';
+import { loadCommands } from '../src/handlers/commandLoader.js';
+import { createLogger } from '../src/utils/logger.js';
+const here = path.dirname(fileURLToPath(import.meta.url));
+const config = loadConfig(), logger = createLogger({ level: config.logLevel });
+const commands = await loadCommands(path.join(here, '..', 'src', 'commands'), logger);
+const body = [...commands.values()].map(command => command.data.toJSON());
+const rest = new REST({ version: '10' }).setToken(config.discordToken);
+const scope = config.devGuildId ? 'guild' : 'global';
+const route = config.devGuildId ? Routes.applicationGuildCommands(config.clientId, config.devGuildId) : Routes.applicationCommands(config.clientId);
+await rest.put(route, { body });
+logger.info('commands_registered', { count: body.length, scope });
