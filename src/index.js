@@ -3,10 +3,9 @@ import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Client, Events, GatewayIntentBits, MessageFlags } from 'discord.js';
-import { DiscordJSAdapter } from '@distube/discordjs';
 import { SoundCloudPlugin } from '@distube/soundcloud';
 import { YouTubePlugin } from '@distube/youtube';
-import { DisTube, DisTubeError } from 'distube';
+import { DisTube } from 'distube';
 import { loadConfig } from './config/index.js';
 import { createLogger } from './utils/logger.js';
 import { CooldownManager } from './utils/cooldown.js';
@@ -29,8 +28,9 @@ async function main() {
       GatewayIntentBits.MessageContent
     ]
   });
-  const distube = new DisTube({
-    adapter: new DiscordJSAdapter(client),
+
+  // DisTube 5 uses the discord.js client directly (no separate adapter package).
+  const distube = new DisTube(client, {
     plugins: [new YouTubePlugin(), new SoundCloudPlugin()],
     emitNewSongOnly: true,
     nsfw: false
@@ -46,14 +46,11 @@ async function main() {
     if (!process.env.GROQ_API_KEY) logger.warn('groq_api_key_missing');
   });
 
-  distube.on('queue.item.started', ({ item }) => {
-    const channel = client.channels.cache.get(item.metadata?.textChannelId);
-    if (channel?.isSendable()) {
-      channel.send({
-        content: `🎵 กำลังเล่น **${String(item.song.name).slice(0, 180)}**`,
-        allowedMentions: { parse: [] }
-      }).catch(error => logger.warn('music_announce_failed', { error }));
-    }
+  distube.on('playSong', (queue, song) => {
+    queue.textChannel?.send({
+      content: `🎵 กำลังเล่น **${String(song.name).slice(0, 180)}**`,
+      allowedMentions: { parse: [] }
+    }).catch(error => logger.warn('music_announce_failed', { error }));
   });
   distube.on('error', (error, queue) => {
     logger.error('music_playback_error', { guildId: queue?.id, error });
@@ -73,9 +70,7 @@ async function main() {
       logger.info('command_executed', { command: command.data.name, guildId: interaction.guildId });
     } catch (error) {
       logger.error('command_failed', { command: command.data.name, error });
-      const message = DisTubeError.is(error)
-        ? `เล่นเพลงไม่สำเร็จ: ${error.message.slice(0, 250)}`
-        : 'เกิดข้อผิดพลาดระหว่างประมวลผลคำสั่ง ลองใหม่อีกครั้งนะ';
+      const message = `เล่นเพลงไม่สำเร็จ: ${String(error?.message ?? error).slice(0, 250)}`;
       const payload = { content: message, flags: MessageFlags.Ephemeral };
       if (interaction.deferred || interaction.replied) await interaction.followUp(payload).catch(() => {});
       else await interaction.reply(payload).catch(() => {});
@@ -124,7 +119,6 @@ async function main() {
     logger.info('shutdown_started', { signal });
     const forced = setTimeout(() => process.exit(1), SHUTDOWN_TIMEOUT_MS); forced.unref();
     server.close();
-    await distube.dispose().catch(error => logger.warn('music_dispose_failed', { error }));
     await client.destroy();
     logger.info('shutdown_complete');
     process.exit(0);
