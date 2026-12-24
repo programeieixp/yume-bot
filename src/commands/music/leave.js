@@ -6,10 +6,10 @@ export default {
   data: new SlashCommandBuilder().setName('leave').setDescription('ให้ออกจากห้องเสียง').setContexts(InteractionContextType.Guild),
   async execute(interaction, { distube }) {
     if (!interaction.inCachedGuild()) return interaction.reply({ content: 'ใช้ในเซิร์ฟเวอร์เท่านั้น', ephemeral: true });
-    const connection = distube.voices.get(interaction.guildId);
-    if (!connection) return interaction.reply({ content: 'Yume ไม่ได้อยู่ในห้องเสียงนะ', ephemeral: true });
+    const queue = distube.getQueue(interaction.guildId);
+    if (!queue) return interaction.reply({ content: 'Yume ไม่ได้อยู่ในห้องเสียงนะ', ephemeral: true });
     await interaction.deferReply();
-    await distube.voices.leave(interaction.guildId);
+    await queue.voice.leave();
     await interaction.editReply('ออกจากห้องเสียงแล้ว 👋');
   }
 };
