@@ -25,11 +25,10 @@ export default {
     }
     await interaction.deferReply();
     const input = interaction.options.getString('เพลง', true);
-    const { items } = await distube.play(voiceChannel, input, {
-      metadata: { textChannelId: interaction.channelId }
+    await distube.play(voiceChannel, input, {
+      member: interaction.member,
+      textChannel: interaction.channel
     });
-    await interaction.editReply(items.length === 1
-      ? 'เพิ่มเพลงลงคิวแล้ว 🎵'
-      : `เพิ่ม ${items.length} เพลงลงคิวแล้ว 🎵`);
+    await interaction.editReply('เพิ่มเพลงลงคิวแล้ว 🎵');
   }
 };
