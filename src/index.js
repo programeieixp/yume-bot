@@ -3,6 +3,10 @@ import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Client, Events, GatewayIntentBits, MessageFlags } from 'discord.js';
+import { DiscordJSAdapter } from '@distube/discordjs';
+import { SoundCloudPlugin } from '@distube/soundcloud';
+import { YouTubePlugin } from '@distube/youtube';
+import { DisTube, DisTubeError } from 'distube';
 import { loadConfig } from './config/index.js';
 import { createLogger } from './utils/logger.js';
 import { CooldownManager } from './utils/cooldown.js';
@@ -18,8 +22,20 @@ const MAX_HISTORY_AGE_MS = 60 * 60 * 1000;
 async function main() {
   const config = loadConfig(), logger = createLogger({ level: config.logLevel });
   const client = new Client({
-    intents: [GatewayIntentBits.Guilds, GatewayIntentBits.GuildMessages, GatewayIntentBits.MessageContent]
+    intents: [
+      GatewayIntentBits.Guilds,
+      GatewayIntentBits.GuildMessages,
+      GatewayIntentBits.GuildVoiceStates,
+      GatewayIntentBits.MessageContent
+    ]
   });
+  const distube = new DisTube({
+    adapter: new DiscordJSAdapter(client),
+    plugins: [new YouTubePlugin(), new SoundCloudPlugin()],
+    emitNewSongOnly: true,
+    nsfw: false
+  });
+
   client.commands = await loadCommands(path.join(here, 'commands'), logger);
   const cooldowns = new CooldownManager();
   let discordReady = false;
@@ -30,21 +46,37 @@ async function main() {
     if (!process.env.GROQ_API_KEY) logger.warn('groq_api_key_missing');
   });
 
+  distube.on('queue.item.started', ({ item }) => {
+    const channel = client.channels.cache.get(item.metadata?.textChannelId);
+    if (channel?.isSendable()) {
+      channel.send({
+        content: `🎵 กำลังเล่น **${String(item.song.name).slice(0, 180)}**`,
+        allowedMentions: { parse: [] }
+      }).catch(error => logger.warn('music_announce_failed', { error }));
+    }
+  });
+  distube.on('error', (error, queue) => {
+    logger.error('music_playback_error', { guildId: queue?.id, error });
+  });
+
   client.on(Events.InteractionCreate, async interaction => {
     if (!interaction.isChatInputCommand()) return;
     const command = client.commands.get(interaction.commandName);
     if (!command) return;
     const cooldown = cooldowns.check(`${interaction.user.id}:${command.data.name}`, command.cooldownMs ?? 0);
     if (!cooldown.ok) {
-      await interaction.reply({ content: `⏳ กรุณารอ ${Math.ceil(cooldown.retryAfterMs / 1000)} วินาทีก่อนใช้คำสั่งนี้อีกครั้ง`, flags: MessageFlags.Ephemeral }).catch(() => {});
+      await interaction.reply({ content: `⏳ รออีก ${Math.ceil(cooldown.retryAfterMs / 1000)} วินาทีแล้วค่อยใช้ใหม่นะ`, flags: MessageFlags.Ephemeral }).catch(() => {});
       return;
     }
     try {
-      await command.execute(interaction, { client, logger });
+      await command.execute(interaction, { client, logger, distube });
       logger.info('command_executed', { command: command.data.name, guildId: interaction.guildId });
     } catch (error) {
       logger.error('command_failed', { command: command.data.name, error });
-      const payload = { content: '😵 เกิดข้อผิดพลาดระหว่างประมวลผลคำสั่ง กรุณาลองใหม่อีกครั้ง', flags: MessageFlags.Ephemeral };
+      const message = DisTubeError.is(error)
+        ? `เล่นเพลงไม่สำเร็จ: ${error.message.slice(0, 250)}`
+        : 'เกิดข้อผิดพลาดระหว่างประมวลผลคำสั่ง ลองใหม่อีกครั้งนะ';
+      const payload = { content: message, flags: MessageFlags.Ephemeral };
       if (interaction.deferred || interaction.replied) await interaction.followUp(payload).catch(() => {});
       else await interaction.reply(payload).catch(() => {});
     }
@@ -61,7 +93,6 @@ async function main() {
       await message.reply('ตอนนี้ Yume ยังไม่ได้ตั้งค่าระบบ AI ค่ะ ลองแจ้งผู้ดูแลเซิร์ฟเวอร์นะคะ').catch(() => {});
       return;
     }
-
     await message.channel.sendTyping().catch(() => {});
     const historyKey = `${message.guildId ?? 'dm'}:${message.channelId}:${message.author.id}`;
     const saved = chatHistory.get(historyKey);
@@ -75,7 +106,7 @@ async function main() {
       await message.reply({ content: answer.slice(0, 1900), allowedMentions: { parse: [] } });
     } catch (error) {
       logger.error('yume_ai_failed', { error });
-      await message.reply('ขอโทษนะคะ ตอนนี้ Yume ตอบไม่ได้ชั่วคราว ลองใหม่อีกครั้งได้ไหมคะ 🥺').catch(() => {});
+      await message.reply('ขอโทษนะคะ ตอนนี้ Yume ตอบไม่ได้ชั่วคราว ลองใหม่อีกครั้งได้ไหมคะ').catch(() => {});
     }
   });
 
@@ -92,7 +123,11 @@ async function main() {
   const shutdown = async signal => {
     logger.info('shutdown_started', { signal });
     const forced = setTimeout(() => process.exit(1), SHUTDOWN_TIMEOUT_MS); forced.unref();
-    server.close(); await client.destroy(); logger.info('shutdown_complete'); process.exit(0);
+    server.close();
+    await distube.dispose().catch(error => logger.warn('music_dispose_failed', { error }));
+    await client.destroy();
+    logger.info('shutdown_complete');
+    process.exit(0);
   };
   process.once('SIGINT', () => shutdown('SIGINT'));
   process.once('SIGTERM', () => shutdown('SIGTERM'));
