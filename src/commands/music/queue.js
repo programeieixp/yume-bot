@@ -11,10 +11,11 @@ export default {
     const queue = distube.getQueue(interaction.guildId);
     if (!queue) return interaction.reply('ยังไม่มีเพลงในคิว');
     const lines = [];
-    if (queue.current) lines.push(`🎵 กำลังเล่น: **${clean(queue.current.song.name)}** (${queue.current.song.formattedDuration})`);
-    if (queue.upcoming.length) {
-      lines.push('', '**เพลงถัดไป**', ...queue.upcoming.slice(0, 10).map((item, index) => `${index + 1}. ${clean(item.song.name)}`));
-      if (queue.upcoming.length > 10) lines.push(`และอีก ${queue.upcoming.length - 10} เพลง`);
+    if (queue.songs[0]) lines.push(`🎵 กำลังเล่น: **${clean(queue.songs[0].name)}** (${queue.songs[0].formattedDuration})`);
+    const upcoming = queue.songs.slice(1);
+    if (upcoming.length) {
+      lines.push('', '**เพลงถัดไป**', ...upcoming.slice(0, 10).map((song, index) => `${index + 1}. ${clean(song.name)}`));
+      if (upcoming.length > 10) lines.push(`และอีก ${upcoming.length - 10} เพลง`);
     } else lines.push('', 'ไม่มีเพลงรอในคิว');
     await interaction.reply(lines.join('\n').slice(0, 1900));
   }
