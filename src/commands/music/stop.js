@@ -10,7 +10,7 @@ export default {
     if (!queue) return interaction.reply({ content: 'ตอนนี้ยังไม่มีเพลงในคิว', ephemeral: true });
     await interaction.deferReply();
     await queue.stop();
-    await distube.voices.leave(interaction.guildId).catch(() => {});
+    await queue.voice.leave().catch(() => {});
     await interaction.editReply('หยุดเพลงและล้างคิวแล้ว ⏹️');
   }
 };
