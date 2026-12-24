@@ -7,18 +7,29 @@ import { loadConfig } from './config/index.js';
 import { createLogger } from './utils/logger.js';
 import { CooldownManager } from './utils/cooldown.js';
 import { loadCommands } from './handlers/commandLoader.js';
+import { askYume } from './services/groq.js';
+
 const here = path.dirname(fileURLToPath(import.meta.url));
 const SHUTDOWN_TIMEOUT_MS = 10_000;
+const chatHistory = new Map();
+const MAX_HISTORY_MESSAGES = 10;
+const MAX_HISTORY_AGE_MS = 60 * 60 * 1000;
+
 async function main() {
   const config = loadConfig(), logger = createLogger({ level: config.logLevel });
-  const client = new Client({ intents: [GatewayIntentBits.Guilds] });
+  const client = new Client({
+    intents: [GatewayIntentBits.Guilds, GatewayIntentBits.GuildMessages, GatewayIntentBits.MessageContent]
+  });
   client.commands = await loadCommands(path.join(here, 'commands'), logger);
   const cooldowns = new CooldownManager();
   let discordReady = false;
+
   client.once(Events.ClientReady, readyClient => {
     discordReady = true;
     logger.info('bot_ready', { tag: readyClient.user.tag, commands: client.commands.size });
+    if (!process.env.GROQ_API_KEY) logger.warn('groq_api_key_missing');
   });
+
   client.on(Events.InteractionCreate, async interaction => {
     if (!interaction.isChatInputCommand()) return;
     const command = client.commands.get(interaction.commandName);
@@ -38,6 +49,36 @@ async function main() {
       else await interaction.reply(payload).catch(() => {});
     }
   });
+
+  client.on(Events.MessageCreate, async message => {
+    if (message.author.bot || !client.user || !message.mentions.has(client.user)) return;
+    const prompt = message.content.replace(new RegExp(`<@!?${client.user.id}>`, 'g'), '').trim();
+    if (!prompt) {
+      await message.reply('ว่าไงคะ มีอะไรให้ Yume ช่วยไหม 🌸').catch(() => {});
+      return;
+    }
+    if (!process.env.GROQ_API_KEY) {
+      await message.reply('ตอนนี้ Yume ยังไม่ได้ตั้งค่าระบบ AI ค่ะ ลองแจ้งผู้ดูแลเซิร์ฟเวอร์นะคะ').catch(() => {});
+      return;
+    }
+
+    await message.channel.sendTyping().catch(() => {});
+    const historyKey = `${message.guildId ?? 'dm'}:${message.channelId}:${message.author.id}`;
+    const saved = chatHistory.get(historyKey);
+    const history = saved && Date.now() - saved.updatedAt < MAX_HISTORY_AGE_MS ? saved.messages : [];
+    try {
+      const answer = await askYume(prompt, history);
+      chatHistory.set(historyKey, {
+        updatedAt: Date.now(),
+        messages: [...history, { role: 'user', content: prompt }, { role: 'assistant', content: answer }].slice(-MAX_HISTORY_MESSAGES)
+      });
+      await message.reply({ content: answer.slice(0, 1900), allowedMentions: { parse: [] } });
+    } catch (error) {
+      logger.error('yume_ai_failed', { error });
+      await message.reply('ขอโทษนะคะ ตอนนี้ Yume ตอบไม่ได้ชั่วคราว ลองใหม่อีกครั้งได้ไหมคะ 🥺').catch(() => {});
+    }
+  });
+
   client.on(Events.Error, error => logger.error('discord_client_error', { error }));
   const server = http.createServer((req, res) => {
     if (req.method === 'GET' && req.url === '/healthz') {
@@ -58,6 +99,7 @@ async function main() {
   process.on('unhandledRejection', reason => logger.error('unhandled_rejection', { error: reason instanceof Error ? reason : new Error(String(reason)) }));
   await client.login(config.discordToken);
 }
+
 main().catch(error => {
   console.error(JSON.stringify({ level: 'error', msg: 'startup_failed', message: error.message }));
   process.exit(1);
